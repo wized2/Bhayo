@@ -5,9 +5,9 @@
  *   then checked against the server in the background. An unchanged file costs one tiny
  *   "304 Not Modified" reply; a changed file replaces the saved copy for the next visit.
  * - Offline, navigation falls back to the saved page.
- * Bump VERSION only when you change the PRECACHE list below.
+ * Bump VERSION when you change the PRECACHE list below (or this file's caching logic).
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = 'bhayo-' + VERSION;
 const PRECACHE = [
   './',
@@ -28,7 +28,11 @@ const PRECACHE = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(PRECACHE)).then(() => self.skipWaiting())
+    caches.open(CACHE).then((c) => Promise.all(PRECACHE.map(async (u) => {
+      const res = await fetch(new Request(u, { cache: 'reload' }));
+      if (!res.ok) throw new Error('precache failed: ' + u);
+      await c.put(u, await clean(res));
+    }))).then(() => self.skipWaiting())
   );
 });
 
@@ -40,12 +44,20 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-function revalidate(request, cache) {
+// A response that followed a redirect (e.g. /index.html -> /) must never be handed to a page
+// navigation: the browser refuses it with ERR_FAILED. Re-wrap it as a plain response.
+async function clean(res) {
+  if (!res.redirected) return res;
+  return new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
+async function revalidate(request, cache) {
   // no-cache = always ask the server, but it can answer 304 so nothing is re-downloaded
-  return fetch(request, { cache: 'no-cache' }).then((res) => {
-    if (res && res.status === 200 && res.type === 'basic') cache.put(request, res.clone());
-    return res;
-  });
+  const raw = await fetch(request, { cache: 'no-cache' });
+  const ok = raw.status === 200 && raw.type === 'basic';
+  const res = await clean(raw);
+  if (ok) await cache.put(request, res.clone());
+  return res;
 }
 
 self.addEventListener('fetch', (event) => {
